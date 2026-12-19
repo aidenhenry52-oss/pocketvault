@@ -11,7 +11,7 @@ import { search, domainOf } from './search.js';
 import { brandFor, brandSvg } from './brands.js';
 import { generatePassword, estimateBits, strengthLabel } from './generator.js';
 import { totpCode } from './totp.js';
-import { csvToEntries, dedupe, newId } from './importers.js';
+import { csvToEntries, dedupe, newId, parsePastedList } from './importers.js';
 import { healthReport, breachCount, reusedPlan } from './health.js';
 import {
   syncEnabled, currentUser, signIn, signUp, signOut, syncNow, adoptRemote, downloadVault,
@@ -595,6 +595,7 @@ function openMenu() {
     item('🔁  Fix reused passwords', openFixReused, 'm-reused'),
     item('🩺  Password health', openHealth, 'm-health'),
     item('📥  Import from Chrome (CSV)', openImport, 'm-import'),
+    item('📋  Paste a list (Notes, Reminders…)', openPasteImport, 'm-paste'),
     item('⚙️  Settings & security', openSettings, 'm-settings'),
     item('🔒  Lock now', lock, 'm-lock'));
 }
@@ -758,6 +759,88 @@ function openChangeOne(p) {
           toast(`${e.name} updated`);
           openFixReused();
         } }))));
+}
+
+/* ---------- paste a list: free-form text from Reminders / Notes, read on this device ---------- */
+function openPasteImport() {
+  const box = h('textarea', { id: 'paste-box', rows: 10, spellcheck: false, autocapitalize: 'off', autocomplete: 'off',
+    placeholder: 'Paste your list here, for example:\nNetflix - me@mail.com - mypassword\nChase: myname / password123' });
+  const err = h('p', { class: 'error' });
+  openSheet('Paste a list',
+    h('p', { class: 'sub', text: 'Copy your password list from Reminders or Notes and paste it below. PocketVault reads it on this device and shows you a preview before anything is saved. Nothing is sent anywhere.' }),
+    h('p', { class: 'hint', text: 'In Reminders: open the list, tap Edit or select the items, then Copy. Any layout is fine: one login per line, or the site name with the username and password on the lines under it.' }),
+    box, err,
+    h('button', { class: 'btn primary wide section', text: 'Preview', id: 'paste-preview', onclick: () => {
+      const { entries, unread } = parsePastedList(box.value);
+      box.value = ''; // don't leave the plain-text list sitting on the page
+      if (!entries.length && !unread.length) return (err.textContent = 'Paste your list first.');
+      openPastePreview(entries, unread);
+    } }));
+  box.focus();
+}
+
+function openPastePreview(entries, unread) {
+  let reveal = false;
+  const rows = [];
+  const list = h('div', { id: 'paste-rows' });
+  const addRow = e => {
+    const inp = (v, ph, cls = '') => h('input', { type: 'text', value: v || '', placeholder: ph, class: cls, autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
+    const keep = h('input', { type: 'checkbox', checked: true, title: 'Import this one' });
+    const name = inp(e.name, 'Name'), url = inp(e.url || e.domain, 'Website (optional)'),
+      user = inp(e.username, 'Username / email'), pw = inp(e.password, 'Password', 'pw');
+    pw.type = reveal ? 'text' : 'password';
+    const row = h('div', { class: 'paste-row' },
+      h('div', { class: 'row' }, keep, h('div', { class: 'grow' }, name),
+        h('button', { class: 'btn ghost', text: '✕', title: 'Remove', onclick: () => { row.remove(); rows.splice(rows.indexOf(r), 1); count(); } })),
+      url, user, pw);
+    const r = { keep, name, url, user, pw, row };
+    rows.push(r);
+    keep.addEventListener('change', count);
+    pw.addEventListener('input', count);
+    list.append(row);
+  };
+  const saveBtn = h('button', { class: 'btn primary wide section', id: 'paste-save' });
+  function count() {
+    const n = rows.filter(r => r.keep.checked && r.pw.value).length;
+    saveBtn.textContent = `Save ${n} login${n === 1 ? '' : 's'}`;
+    saveBtn.disabled = !n;
+  }
+  entries.forEach(addRow);
+  const unreadBox = unread.length ? h('details', { class: 'section', id: 'paste-unread' },
+    h('summary', { text: `${unread.length} line${unread.length === 1 ? '' : 's'} I couldn't read` }),
+    h('p', { class: 'hint', text: 'Headings and notes usually land here. If one is a login, tap it to add it to the list and fill in the rest.' }),
+    ...unread.map(line => h('button', { class: 'btn wide', style: 'margin-top:6px;text-align:left', text: `＋ ${line}`, onclick: ev => {
+      addRow({ name: line }); ev.target.remove(); count();
+    } }))) : null;
+  saveBtn.addEventListener('click', async () => {
+    const now = Date.now();
+    const picked = rows.filter(r => r.keep.checked && r.pw.value).map(r => {
+      const raw = r.url.value.trim();
+      const url = raw && !/^https?:\/\//i.test(raw) && !/^[a-z][a-z0-9+.-]*:/i.test(raw) ? `https://${raw}` : raw;
+      const domain = domainOf(url);
+      return { id: newId(), name: r.name.value.trim() || domain || 'Untitled', url, domain,
+        username: r.user.value.trim(), password: r.pw.value, totp: '', notes: '', tags: ['imported'],
+        favorite: false, createdAt: now, updatedAt: now, lastUsed: 0, history: [] };
+    });
+    const fresh = dedupe(state.data.entries, picked);
+    state.data.entries.push(...fresh);
+    await persist();
+    renderVault();
+    openSheet('Imported',
+      h('p', { class: 'sub', text: `Saved ${fresh.length} login${fresh.length === 1 ? '' : 's'}${picked.length > fresh.length ? ` (${picked.length - fresh.length} were already in your vault)` : ''}. They're encrypted and syncing to your other devices.` }),
+      h('p', { class: 'sub', text: 'Now delete the list from Reminders (and from Recently Deleted), since it holds your passwords in plain text.' }),
+      h('button', { class: 'btn primary wide section', text: 'Done', onclick: closeSheet }));
+  });
+  openSheet('Check before saving',
+    h('p', { class: 'sub', text: `Found ${entries.length} login${entries.length === 1 ? '' : 's'}. Fix anything that looks wrong, untick ones you don't want, then save.` }),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', text: 'Show passwords', id: 'paste-reveal', onclick: ev => {
+        reveal = !reveal; rows.forEach(r => { r.pw.type = reveal ? 'text' : 'password'; });
+        ev.target.textContent = reveal ? 'Hide passwords' : 'Show passwords';
+      } }),
+      h('button', { class: 'btn', text: '＋ Add a login', onclick: () => { addRow({}); count(); } })),
+    list, unreadBox, saveBtn);
+  count();
 }
 
 function openImport() {

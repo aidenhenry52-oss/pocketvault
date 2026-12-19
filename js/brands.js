@@ -20,6 +20,16 @@ export function brandFor(domain, name) {
   return hit ? { title: hit[0], hex: hit[1], path: hit[2] } : null;
 }
 
+/** Best-known website for a company name ("Netflix" -> netflix.com), or '' if it isn't a bundled brand. */
+export function domainForName(name) {
+  const t = (name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!t) return '';
+  const idx = ICONS.findIndex(i => i[0].toLowerCase().replace(/[^a-z0-9]/g, '') === t);
+  if (idx < 0) return '';
+  const ds = Object.keys(DOMAINS).filter(d => DOMAINS[d] === idx);
+  return ds.find(d => d.split('.').length === 2) || ds[0] || '';
+}
+
 /** Light brand colors (e.g. Snapchat yellow) get a dark glyph so the logo stays visible. */
 export function glyphColor(hex) {
   const n = parseInt(hex, 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;

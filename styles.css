@@ -149,3 +149,9 @@ a.btn { text-decoration: none; color: var(--accent); }
   body.printing #print-area { display: block; color: #000; background: #fff; font: 14px/1.5 system-ui, sans-serif; padding: 24px; }
   body.printing #print-area .recovery-code { color: #000; border-color: #000; font-size: 22px; }
 }
+
+/* Paste-a-list preview */
+#paste-box { width: 100%; font: 14px/1.4 ui-monospace, Menlo, monospace; margin-top: 8px; }
+.paste-row { border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-top: 10px; display: grid; gap: 6px; }
+.paste-row input[type=checkbox] { width: 20px; height: 20px; margin-right: 8px; }
+.paste-row .row { align-items: center; }
