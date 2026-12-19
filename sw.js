@@ -1,5 +1,5 @@
 // Offline app shell. Only static files are cached; the vault itself lives in IndexedDB, encrypted.
-const CACHE = 'pocketvault-v5';
+const CACHE = 'pocketvault-v6';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
   'icons/icon-512.png', 'js/app.js', 'js/crypto.js', 'js/vault.js', 'js/webauthn.js', 'js/store.js',

@@ -12,7 +12,7 @@ import { brandFor, brandSvg } from './brands.js';
 import { generatePassword, estimateBits, strengthLabel } from './generator.js';
 import { totpCode } from './totp.js';
 import { csvToEntries, dedupe, newId } from './importers.js';
-import { healthReport, breachCount } from './health.js';
+import { healthReport, breachCount, reusedPlan } from './health.js';
 import {
   syncEnabled, currentUser, signIn, signUp, signOut, syncNow, adoptRemote, downloadVault,
 } from './sync.js';
@@ -481,6 +481,7 @@ function openDetail(e) {
   openSheet(e.name,
     e.username ? field('Username', e.username, { onCopy: () => copy(e.username, 'Username', e) }) : null,
     field('Password', e.password, { secret: true, onCopy: () => copy(e.password, 'Password', e) }),
+    e.pendingPassword ? field('New password (not confirmed yet)', e.pendingPassword, { secret: true, onCopy: () => copy(e.pendingPassword, 'New password', e) }) : null,
     h('p', { class: 'hint', text: `Strength: ${strength.label}${e.breachCount ? ` · found in ${e.breachCount.toLocaleString()} breaches` : ''}` }),
     totpBox,
     e.url ? field('Website', e.url, { plain: true }) : null,
@@ -591,6 +592,7 @@ function openMenu() {
   const item = (text, fn, id) => h('button', { class: 'btn wide', style: 'margin-top:8px;text-align:left', text, onclick: fn, id });
   openSheet('Menu',
     item('🎲  Password generator', openGenerator, 'm-gen'),
+    item('🔁  Fix reused passwords', openFixReused, 'm-reused'),
     item('🩺  Password health', openHealth, 'm-health'),
     item('📥  Import from Chrome (CSV)', openImport, 'm-import'),
     item('⚙️  Settings & security', openSettings, 'm-settings'),
@@ -674,9 +676,88 @@ function openHealth() {
     draw();
   });
   openSheet('Password health',
+    h('button', { class: 'btn primary wide', text: '🔁  Fix reused passwords step by step', onclick: () => openFixReused() }),
     h('p', { class: 'hint', text: 'The breach check sends only the first 5 characters of each password\'s SHA-1 hash to Have I Been Pwned. Your passwords never leave this device.' }),
     btn, body);
   draw();
+}
+
+/* ---------- fix reused passwords, one site at a time ---------- */
+let fixedThisSession = 0;
+const PRIORITY_LABEL = {
+  critical: ['Do these first', 'Email and money accounts. Someone who gets into your email can reset everything else.'],
+  important: ['Next', 'Big accounts that hold your personal info or payment details.'],
+  normal: ['Everything else', 'Lower risk. Do these when you have time, or delete logins you no longer use.'],
+};
+
+function openFixReused() {
+  const plan = reusedPlan(state.data.entries);
+  if (!plan.length) {
+    openSheet('Fix reused passwords', h('p', { class: 'sub', text: fixedThisSession
+      ? `All done. You changed ${fixedThisSession} password${fixedThisSession === 1 ? '' : 's'}, and no password is shared between sites anymore.`
+      : 'Nice: none of your passwords are used on more than one site.' }));
+    return;
+  }
+  const groups = ['critical', 'important', 'normal'].map(level => {
+    const items = plan.filter(p => p.priority === level);
+    if (!items.length) return null;
+    const [title, why] = PRIORITY_LABEL[level];
+    return h('div', { class: 'section' },
+      h('div', { class: 'k', text: `${title} (${items.length})` }),
+      h('p', { class: 'hint', text: why }),
+      h('ul', { class: 'list' }, ...items.map(p => h('li', { class: 'item' },
+        avatar(p.entry),
+        h('div', { class: 'main', onclick: () => openChangeOne(p) },
+          h('div', { class: 'name', text: p.entry.name }),
+          h('div', { class: 'issue', text: `${entryMeta(p.entry)} · same password as ${p.sharedWith} other site${p.sharedWith === 1 ? '' : 's'}` })),
+        h('button', { class: 'copy', text: 'Change', onclick: () => openChangeOne(p) })))));
+  });
+  openSheet('Fix reused passwords',
+    h('p', { class: 'sub', text: `${plan.length} logins share a password with another site.${fixedThisSession ? ` You've fixed ${fixedThisSession} so far.` : ''} Each one has to be changed on its own website, but PocketVault opens the right page and makes the new password for you, so each takes about a minute.` }),
+    ...groups);
+}
+
+function openChangeOne(p) {
+  const e = p.entry;
+  const fresh = h('div', { class: 'v', id: 'new-pw', style: 'font-family:ui-monospace,Menlo,monospace;word-break:break-all' });
+  let newPw = e.pendingPassword || '';
+  const regen = () => { newPw = generatePassword(generatorOptions()); fresh.textContent = newPw; };
+  if (newPw) fresh.textContent = newPw; else regen();
+  // Saved the moment it's copied, so closing the page halfway through never loses a password
+  // the site may already have accepted.
+  const keepPending = async () => { e.pendingPassword = newPw; e.updatedAt = Date.now(); await persist(); };
+  const err = h('p', { class: 'error' });
+  const step = (n, text, ...rest) => h('div', { class: 'field' }, h('div', { class: 'k', text: `Step ${n}` }), h('div', { text }), ...rest);
+  openSheet(`Change ${e.name}`,
+    e.username ? h('p', { class: 'hint', text: `Signed in as ${e.username}` }) : null,
+    step(1, 'Open the site\'s change-password page and sign in if it asks. The PocketVault extension can fill your current password.',
+      h('div', { class: 'row section' },
+        p.changeUrl ? h('a', { class: 'btn primary', href: p.changeUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open change-password page ↗', id: 'open-change' }) : null,
+        siteLink(e.url) ? h('a', { class: 'btn', href: siteLink(e.url), target: '_blank', rel: 'noopener noreferrer', text: 'Open site' }) : null,
+        h('button', { class: 'copy', text: 'Copy current password', onclick: () => copy(e.password, 'Current password', e) })),
+      h('p', { class: 'hint', text: 'If the page doesn\'t go straight to a password form, look under Settings, Security or Account.' })),
+    step(2, 'Paste this new password into the "new password" boxes on the site.',
+      h('div', { class: 'row section' }, h('div', { class: 'grow' }, fresh),
+        h('button', { class: 'btn', text: 'New one', onclick: regen }),
+        h('button', { class: 'copy', text: 'Copy', id: 'copy-new', onclick: async () => { copy(newPw, 'New password', e); await keepPending(); } })),
+      e.pendingPassword ? h('p', { class: 'hint', text: 'This is the new password you copied last time. If the site didn\'t accept it, tap "New one".' }) : null),
+    step(3, 'Once the site says your password was changed, save it here. Your old password is kept in this login\'s history.',
+      err,
+      h('div', { class: 'row section' },
+        h('button', { class: 'btn', text: 'Skip for now', onclick: openFixReused }),
+        h('button', { class: 'btn primary grow', text: 'I changed it, save', id: 'save-new', onclick: async () => {
+          const now = Date.now();
+          e.history = [...(e.history || []), { password: e.password, changedAt: now }].slice(-10);
+          e.password = newPw;
+          delete e.pendingPassword;
+          delete e.breachCount;
+          e.updatedAt = now;
+          fixedThisSession++;
+          await persist();
+          renderVault();
+          toast(`${e.name} updated`);
+          openFixReused();
+        } }))));
 }
 
 function openImport() {
