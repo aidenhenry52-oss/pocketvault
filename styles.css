@@ -41,7 +41,7 @@ h1 { font-size: 26px; margin: 0; }
 h2 { font-size: 20px; margin: 0 0 12px; }
 .sub { color: var(--muted); margin: 0; }
 
-input[type=text], input[type=password], input[type=url], input[type=search], input[type=number], textarea {
+input[type=text], input[type=tel], input[type=password], input[type=url], input[type=search], input[type=number], textarea {
   width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
   background: var(--panel); outline: none; }
 input:focus, textarea:focus { border-color: var(--accent); }

@@ -4,6 +4,7 @@ import { SYNC } from './config.js';
 import { store } from './store.js';
 import { decryptJSON, encryptJSON } from './crypto.js';
 import { unlockWithPassword, mergeEntries, signKeyWrap, verifyKeyWrap, verifyRecovery } from './vault.js';
+import { isLogin } from './addresses.js';
 
 const TABLE = 'pocketvault_vaults';
 export const syncEnabled = () => !!(SYNC.url && SYNC.key);
@@ -138,7 +139,7 @@ export async function syncNow(state) {
     await store.put('vault', state.record);
     if (await push(state.record, remote.rev)) {
       await store.put('lastSync', Date.now());
-      return { status: 'synced', count: state.data.entries.filter(e => !e.deleted).length };
+      return { status: 'synced', count: state.data.entries.filter(isLogin).length };
     }
   }
   throw new Error('Sync conflict, try again');

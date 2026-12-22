@@ -12,6 +12,7 @@ import { brandFor, brandSvg } from './brands.js';
 import { generatePassword, estimateBits, strengthLabel } from './generator.js';
 import { totpCode } from './totp.js';
 import { csvToEntries, dedupe, newId, parsePastedList } from './importers.js';
+import { ADDRESS_FIELDS, isLogin, listAddresses, addressFields, addressSummary, envelope, fullName, cleanFields, newAddress, writeAddress, countryList, countryName } from './addresses.js';
 import { healthReport, breachCount, reusedPlan } from './health.js';
 import {
   syncEnabled, currentUser, signIn, signUp, signOut, syncNow, adoptRemote, downloadVault,
@@ -385,16 +386,17 @@ function renderVault({ focus = true } = {}) {
   const list = h('ul', { class: 'list', id: 'list' });
   const chips = h('div', { class: 'chips' });
 
-  const tags = [...new Set(state.data.entries.filter(e => !e.deleted).flatMap(e => e.tags || []))].sort();
-  const filters = [['all', 'All'], ['favorites', '★ Favorites'], ['totp', '2FA codes'], ...tags.map(t => [`tag:${t}`, `#${t}`])];
+  const tags = [...new Set(state.data.entries.filter(isLogin).flatMap(e => e.tags || []))].sort();
+  const filters = [['all', 'All'], ['favorites', '★ Favorites'], ['totp', '2FA codes'], ['addresses', '🏠 Addresses'], ...tags.map(t => [`tag:${t}`, `#${t}`])];
   const drawChips = () => chips.replaceChildren(...filters.map(([k, label]) =>
     h('button', { class: `chip${state.filter === k ? ' on' : ''}`, text: label, onclick: () => { state.filter = k; drawChips(); drawList(); } })));
 
   const drawList = () => {
+    if (state.filter === 'addresses') return list.replaceChildren(...addressRows());
     const results = filtered();
     if (!results.length) {
       list.replaceChildren(h('li', { class: 'empty' },
-        state.data.entries.some(e => !e.deleted)
+        state.data.entries.some(isLogin)
           ? `No matches for “${state.query}”.`
           : 'No logins yet. Tap + to add one, or import from Chrome in the menu.'));
       return;
@@ -411,7 +413,7 @@ function renderVault({ focus = true } = {}) {
 
   input.addEventListener('input', () => { state.query = input.value; drawList(); });
   input.addEventListener('keydown', e => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && state.filter !== 'addresses') {
       const top = filtered()[0];
       if (top) copy(top.password, `${top.name} password`, top);
     } else if (e.key === 'Escape') {
@@ -423,7 +425,7 @@ function renderVault({ focus = true } = {}) {
     h('div', { class: 'topbar' },
       h('div', { class: 'row searchbar' },
         h('div', { class: 'search' }, icon('search'), input),
-        h('button', { class: 'iconbtn primary', 'aria-label': 'Add login', id: 'add', onclick: () => openEdit() }, icon('plus')),
+        h('button', { class: 'iconbtn primary', 'aria-label': 'Add login', id: 'add', onclick: () => (state.filter === 'addresses' ? openAddressEdit() : openEdit()) }, icon('plus')),
         h('button', { class: 'iconbtn', 'aria-label': 'Menu', id: 'menu', onclick: openMenu }, icon('menu')),
       ),
       chips),
@@ -587,10 +589,85 @@ function openEdit(existing) {
   if (!existing) name.focus();
 }
 
+/* ---------- addresses ---------- */
+function addressRows() {
+  const all = listAddresses(state.data.entries);
+  const q = state.query.trim().toLowerCase();
+  const found = all.filter(e => !q || `${e.name} ${Object.values(addressFields(e)).join(' ')}`.toLowerCase().includes(q));
+  if (!found.length) return [h('li', { class: 'empty' }, all.length ? `No addresses match “${state.query}”.`
+    : 'No addresses yet. Tap + to add your name, email, phone and address. The Chrome extension then fills them on checkout and contact forms.')];
+  return found.map(e => {
+    const f = addressFields(e);
+    return h('li', { class: 'item' },
+      h('div', { class: 'avatar', style: 'background:#5b8cff', text: '🏠' }),
+      h('div', { class: 'main', onclick: () => openAddress(e) },
+        h('div', { class: 'name', text: fullName(f) || e.name }), h('div', { class: 'meta', text: addressSummary(f) || ' ' })),
+      h('button', { class: 'copy', text: 'Copy', onclick: () => copy(envelope(f), 'Address') }));
+  });
+}
+function openAddress(e) {
+  const f = addressFields(e);
+  openSheet(e.name,
+    ...ADDRESS_FIELDS.filter(([k]) => f[k]).map(([k, label]) => {
+      const v = k === 'country' ? countryName(f[k]) : f[k], name = label.replace(' (optional)', '');
+      return field(name, v, { plain: true, onCopy: () => copy(v, name) });
+    }),
+    h('div', { class: 'row section' },
+      h('button', { class: 'btn', text: 'Copy whole address', onclick: () => copy(envelope(f), 'Address') }),
+      h('button', { class: 'btn primary grow', text: 'Edit', id: 'a-edit', onclick: () => openAddressEdit(e) })));
+}
+function openAddressEdit(existing) {
+  const f = existing ? addressFields(existing) : { country: 'US' };
+  // Lets the phone's own keyboard and contact card help while you type your details in here.
+  const hints = { first: 'given-name', last: 'family-name', email: 'email', phone: 'tel', org: 'organization', line1: 'address-line1',
+    line2: 'address-line2', city: 'address-level2', state: 'address-level1', zip: 'postal-code', country: 'country' };
+  const inputs = {};
+  const rows = ADDRESS_FIELDS.flatMap(([k, label]) => {
+    let el;
+    if (k === 'country') {
+      const known = countryList();
+      el = h('select', { id: `a-${k}`, class: 'btn wide', autocomplete: hints[k] }, h('option', { value: '', text: 'No country' }),
+        f.country && !known.some(([c]) => c === f.country) ? h('option', { value: f.country, text: f.country }) : null,
+        ...known.map(([c, n]) => h('option', { value: c, text: n })));
+      el.value = f.country || '';
+    } else {
+      el = h('input', { type: k === 'phone' ? 'tel' : 'text', inputmode: k === 'email' ? 'email' : null, id: `a-${k}`, value: f[k] || '',
+        autocomplete: hints[k], autocapitalize: k === 'email' ? 'off' : 'words' });
+    }
+    inputs[k] = el;
+    return [h('label', { text: label, for: `a-${k}` }), el];
+  });
+  const auto = existing && [f.line1, fullName(f), f.email].includes(existing.name);
+  const label = h('input', { type: 'text', id: 'a-label', value: existing && !auto ? existing.name : '', placeholder: 'Home, Work, Mom\'s house…', autocomplete: 'off' });
+  const err = h('p', { class: 'error' });
+  const save = async () => {
+    const fields = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]));
+    if (!Object.keys(cleanFields({ ...fields, country: '' })).length) return (err.textContent = 'Fill in at least one box.');
+    // Look it up again: a sync may have replaced it while this form was open.
+    const now = existing && state.data.entries.find(x => x.id === existing.id);
+    if (now && !now.deleted) writeAddress(now, fields, label.value); else state.data.entries.push(newAddress(fields, label.value));
+    await persist();
+    state.filter = 'addresses';
+    closeSheet(); renderVault({ focus: false }); toast('Address saved');
+  };
+  openSheet(existing ? 'Edit address' : 'New address',
+    ...rows, h('label', { text: 'Name for this address (optional)', for: 'a-label' }), label, err,
+    h('div', { class: 'row section' },
+      existing ? h('button', { class: 'btn danger', text: 'Delete', id: 'a-delete', onclick: async ev => {
+        if (ev.target.textContent === 'Delete') { ev.target.textContent = 'Really delete?'; return; }
+        const i = state.data.entries.findIndex(x => x.id === existing.id);
+        if (i >= 0) state.data.entries[i] = { id: existing.id, deleted: true, updatedAt: Date.now() };
+        await persist(); closeSheet(); renderVault({ focus: false }); toast('Address deleted');
+      } }) : null,
+      h('button', { class: 'btn primary grow', text: 'Save', id: 'a-save', onclick: save })));
+  if (!existing) inputs.first.focus();
+}
+
 /* ---------- menu & tools ---------- */
 function openMenu() {
   const item = (text, fn, id) => h('button', { class: 'btn wide', style: 'margin-top:8px;text-align:left', text, onclick: fn, id });
   openSheet('Menu',
+    item('🏠  Addresses', () => { state.filter = 'addresses'; state.query = ''; closeSheet(); renderVault({ focus: false }); }, 'm-addresses'),
     item('🎲  Password generator', openGenerator, 'm-gen'),
     item('🔁  Fix reused passwords', openFixReused, 'm-reused'),
     item('🩺  Password health', openHealth, 'm-health'),
@@ -646,7 +723,7 @@ function openHealth() {
   const body = h('div');
   const draw = () => {
     const report = healthReport(state.data.entries);
-    const live = state.data.entries.filter(e => !e.deleted).length;
+    const live = state.data.entries.filter(isLogin).length;
     body.replaceChildren(
       h('p', { class: 'sub', text: report.length ? `${report.length} of ${live} logins need attention.` : `All ${live} logins look healthy.` }),
       h('ul', { class: 'list' }, ...report.map(r => h('li', { class: 'item' },

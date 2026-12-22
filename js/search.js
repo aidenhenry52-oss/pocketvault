@@ -1,6 +1,7 @@
 // Fast ranked search over name, domain, username, tags and notes.
 // Every query token must match somewhere; better matches (prefix, domain) rank higher,
 // then favorites and recently used logins.
+import { isLogin } from './addresses.js';
 
 export function domainOf(url) {
   if (!url) return '';
@@ -54,7 +55,7 @@ function recencyBoost(entry, now) {
 }
 
 export function search(entries, query, now = Date.now()) {
-  const live = entries.filter(e => !e.deleted);
+  const live = entries.filter(isLogin); // addresses have their own list
   const tokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) {
     return live.slice().sort((a, b) =>
